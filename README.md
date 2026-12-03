@@ -110,6 +110,44 @@ Example log line (one per request, on stdout):
 {"ts":"2026-12-03T17:10:30.350Z","event":"request","req":"5d49c543","method":"GET","ep":"/recommend","user":1,"status":200,"latency_ms":3.12,"cold_start":false,"results":3,"version":"build-local","commit":"dev123","track":"stable","pod":"local"}
 ```
 
+## Tests
+
+```bash
+cd app && python -m pytest          # 34 tests: model, fault switches, API + log format
+```
+
+| File | Covers |
+|---|---|
+| `app/tests/test_model.py` | Item-kNN on a tiny dataset with known answers, cold start, top-K, save/load |
+| `app/tests/test_faults.py` | Fault switch loading, env overrides, clamping, delayed faults |
+| `app/tests/test_api.py` | Every endpoint, input validation, response headers, JSON log fields, faults vs probes |
+
+## Docker
+
+`app/Dockerfile` has three stages:
+
+| Stage | Does | Used by |
+|---|---|---|
+| `train` | Installs numpy, trains `model.npz` from the CSVs | the other two stages |
+| `test` | Installs pytest, runs the test suite; the build fails if a test fails | Jenkins "Test" stage |
+| `runtime` | Slim image: app code + model only, non-root user, health check | Docker Hub / Kubernetes |
+
+```bash
+docker build --target test -t recommender:test app/                       # run tests in Docker
+docker build -t recommender:dev --build-arg APP_VERSION=build-1 \
+             --build-arg GIT_COMMIT=$(git rev-parse --short HEAD) app/    # shipped image
+docker run -p 8000:8000 recommender:dev
+```
+
+## Docker Compose
+
+```bash
+docker compose up -d --build        # http://localhost:8000
+APP_PORT=8090 docker compose up -d --build
+docker compose logs -f              # JSON log lines
+docker compose down
+```
+
 ## Repository layout
 
 | Path | What lives there |
@@ -126,7 +164,7 @@ Example log line (one per request, on stdout):
 
 - [x] Step 1: Repo and architecture
 - [x] Step 2: Recommender app
-- [ ] Step 3: Tests, Docker, Compose
+- [x] Step 3: Tests, Docker, Compose
 - [ ] Step 4: Kubernetes manifests
 - [ ] Step 5: Ansible roles + Vault
 - [ ] Step 6: Jenkins pipeline + webhook
