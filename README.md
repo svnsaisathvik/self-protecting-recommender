@@ -37,6 +37,79 @@ git push ─► GitHub ─webhook─► Jenkins ─► pytest ─► docker buil
 | App | Python, FastAPI, NumPy (item-kNN) |
 | AIOps | scikit-learn (Isolation Forest), SciPy (KS test), Kubernetes Python client, Groq LLM |
 
+## Services
+
+### Our services (each is its own Docker image)
+
+| Service | Image | Purpose | Runs | Replicas |
+|---|---|---|---|---|
+| recommender (stable) | `recommender` | Movie web page + recommendation API | always | 2-6 (HPA) |
+| recommender (canary) | `recommender` (newer tag) | Same image, new version, judged by the gate | during a deploy | 0 or 1 |
+| canary-gate | `canary-gate` | Compares canary vs stable logs, returns PROMOTE / ABORT with a reason | when Jenkins asks | 1 |
+| watcher | `watcher` | Every 15 s checks recent logs; bad deploy -> rollback, load -> leave to HPA | always | exactly 1 |
+| chatops | `chatops` | Chat page; explains incidents from logs, deploy events and git diff (Groq LLM) | always | 1 |
+| traffic-gen | `traffic-gen` | Background users (~5 req/s) so the gate and watcher always have data | always | 1 |
+
+The canary is not a separate service: it is the recommender image at a newer version,
+labelled `track=canary` instead of `track=stable`.
+
+### Infrastructure services (configured, not written)
+
+| Service | Purpose | Runs on |
+|---|---|---|
+| Jenkins | CI/CD pipeline | laptop (systemd) |
+| Vault | Docker Hub token, Groq API key | Docker on laptop |
+| Elasticsearch, Logstash, Kibana | Log storage, parsing, dashboards | Docker on laptop |
+| Filebeat | Ships pod logs to Logstash | minikube (DaemonSet) |
+| metrics-server | CPU metrics for HPA | minikube addon |
+
+### Recommender endpoints
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /` | Web page: pick a user, see recommendations, click a movie; shows the build version |
+| `GET /recommend?user_id=&n=` | Top-N movies for a user |
+| `POST /feedback` | Movie click; **logged only** (no database, pods stay stateless) |
+| `GET /users` | Sample user ids for the page |
+| `GET /version` | Build number, git commit, track (stable / canary) |
+| `GET /health` | Liveness probe |
+| `GET /ready` | Readiness probe (model loaded) |
+
+### Design decisions
+
+| Decision | Choice | Reason |
+|---|---|---|
+| App structure | One recommender service (page + API together) | One image and one Deployment; the canary compares like with like; fits the timeline |
+| Feedback storage | Log only, no database | Stateless pods scale and roll back freely; clicks still visible in Kibana |
+| AIOps packaging | Three separate services and images (`canary-gate`, `watcher`, `chatops`) | Clear separation, each image installs only what it needs; shared code lives in `aiops/common/` and is copied into each image at build time |
+| Pipeline builds | Rebuild only the services whose folder changed | Keeps builds fast with several images |
+
+## Run the app locally
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate      # any Python 3.12 venv
+pip install -r app/requirements-dev.txt
+cd app
+python train.py                                     # builds artifacts/model.npz (~1 s)
+uvicorn main:app --port 8000 --no-access-log        # open http://localhost:8000
+```
+
+Fault switches for a deliberately bad build (`app/faults.json`, or env vars to try them locally):
+
+| Switch | Env override | Effect |
+|---|---|---|
+| `error_rate` | `FAULT_ERROR_RATE` | Share of `/recommend` calls that fail with HTTP 500 |
+| `extra_latency_ms` | `FAULT_EXTRA_LATENCY_MS` | Delay added to every `/recommend` call |
+| `delay_seconds` | `FAULT_DELAY_SECONDS` | Faults stay off until the pod has been up this long |
+
+Health probes are never affected, so only the log-based AIOps layer can detect a faulty build.
+
+Example log line (one per request, on stdout):
+
+```json
+{"ts":"2026-12-03T17:10:30.350Z","event":"request","req":"5d49c543","method":"GET","ep":"/recommend","user":1,"status":200,"latency_ms":3.12,"cold_start":false,"results":3,"version":"build-local","commit":"dev123","track":"stable","pod":"local"}
+```
+
 ## Repository layout
 
 | Path | What lives there |
@@ -52,7 +125,7 @@ git push ─► GitHub ─webhook─► Jenkins ─► pytest ─► docker buil
 ## Progress
 
 - [x] Step 1: Repo and architecture
-- [ ] Step 2: Recommender app
+- [x] Step 2: Recommender app
 - [ ] Step 3: Tests, Docker, Compose
 - [ ] Step 4: Kubernetes manifests
 - [ ] Step 5: Ansible roles + Vault

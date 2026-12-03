@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Movie Recommender</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2430; --muted:#5f6b7a; --line:#e3e7ec;
+          --accent:#1f6feb; --stable:#1a7f37; --canary:#b35900; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  .banner { display:flex; gap:18px; flex-wrap:wrap; align-items:center; padding:8px 24px; color:#fff;
+            font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--stable); }
+  .banner.canary { background:var(--canary); }
+  .banner b { font-weight:700; }
+  main { max-width:980px; margin:0 auto; padding:28px 24px 48px; }
+  h1 { margin:0; font-size:28px; }
+  .tagline { margin:4px 0 24px; color:var(--muted); }
+  .controls { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:20px; }
+  select, button { font:inherit; padding:8px 12px; border:1px solid var(--line); border-radius:8px; background:#fff; }
+  button { background:var(--accent); color:#fff; border-color:var(--accent); cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  h2 { font-size:16px; margin:28px 0 10px; }
+  .liked { display:flex; gap:8px; flex-wrap:wrap; }
+  .chip { background:#fff; border:1px solid var(--line); border-radius:999px; padding:4px 12px; font-size:13px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; cursor:pointer;
+          transition:border-color .15s, transform .15s; }
+  .card:hover { border-color:var(--accent); transform:translateY(-1px); }
+  .card.clicked { border-color:var(--stable); }
+  .title { font-weight:600; }
+  .genres { color:var(--muted); font-size:13px; margin-top:4px; }
+  .meta { color:var(--muted); font-size:12px; margin-top:8px; }
+  .status { margin-top:16px; font-size:13px; color:var(--muted); min-height:20px; }
+  .error { color:#c62828; }
+</style>
+</head>
+<body>
+<div class="banner" id="banner">
+  <span>build <b>{{VERSION}}</b></span>
+  <span>commit <b>{{COMMIT}}</b></span>
+  <span>track <b id="track">{{TRACK}}</b></span>
+  <span>pod <b>{{POD}}</b></span>
+</div>
+
+<main>
+  <h1>Movie Recommender</h1>
+  <p class="tagline">Pick a viewer and see what they should watch next.</p>
+
+  <div class="controls">
+    <label for="user">Viewer</label>
+    <select id="user"></select>
+    <button id="go">Recommend</button>
+  </div>
+
+  <section id="liked-section" hidden>
+    <h2>Because they liked</h2>
+    <div class="liked" id="liked"></div>
+  </section>
+
+  <section id="recs-section" hidden>
+    <h2 id="recs-title">Recommended</h2>
+    <div class="grid" id="recs"></div>
+  </section>
+
+  <div class="status" id="status"></div>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  if ($("track").textContent.trim() === "canary") $("banner").classList.add("canary");
+
+  async function loadUsers() {
+    const res = await fetch("/users?n=40");
+    const data = await res.json();
+    $("user").innerHTML = data.users
+      .map(u => `<option value="${u.user_id}">User ${u.user_id} (${u.ratings} ratings)</option>`)
+      .join("") + `<option value="999999">New viewer (no history)</option>`;
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  }
+
+  async function recommend() {
+    const userId = $("user").value;
+    $("go").disabled = true;
+    $("status").textContent = "Loading...";
+    $("status").className = "status";
+    try {
+      const res = await fetch(`/recommend?user_id=${userId}&n=12`);
+      if (!res.ok) throw new Error(`server returned ${res.status} (request ${res.headers.get("X-Request-ID")})`);
+      const data = await res.json();
+
+      $("liked-section").hidden = data.because_you_liked.length === 0;
+      $("liked").innerHTML = data.because_you_liked
+        .map(m => `<span class="chip">${escapeHtml(m.title)} &middot; ${m.rating}&#9733;</span>`).join("");
+
+      $("recs-title").textContent = data.cold_start ? "Popular right now" : "Recommended";
+      $("recs").innerHTML = data.recommendations.map(m => `
+        <div class="card" data-movie="${m.movie_id}">
+          <div class="title">${escapeHtml(m.title)}</div>
+          <div class="genres">${escapeHtml(m.genres.join(" · "))}</div>
+          ${m.score !== undefined ? `<div class="meta">score ${m.score}</div>` : ""}
+        </div>`).join("");
+      $("recs-section").hidden = false;
+
+      const s = data.served_by;
+      $("status").textContent = `Served by ${s.version} (${s.track}) on pod ${s.pod}`;
+    } catch (err) {
+      $("status").textContent = `Could not load recommendations: ${err.message}`;
+      $("status").className = "status error";
+    } finally {
+      $("go").disabled = false;
+    }
+  }
+
+  $("recs").addEventListener("click", async (e) => {
+    const card = e.target.closest(".card");
+    if (!card) return;
+    card.classList.add("clicked");
+    await fetch("/feedback", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({user_id: Number($("user").value), movie_id: Number(card.dataset.movie)}),
+    });
+  });
+
+  $("go").addEventListener("click", recommend);
+  loadUsers().then(recommend);
+</script>
+</body>
+</html>
