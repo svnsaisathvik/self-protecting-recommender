@@ -1,0 +1,27 @@
+# Local development stack: run the services without Kubernetes.
+#
+#   docker compose up --build        # build and start
+#   docker compose logs -f           # follow the JSON logs
+#   docker compose down              # stop and remove
+#
+# Override with env vars, e.g.:  APP_PORT=8090 APP_VERSION=my-test docker compose up --build
+# Later steps add the AIOps services here; the ELK stack lives in infra/.
+
+services:
+  recommender:
+    build:
+      context: ./app
+      target: runtime
+      args:
+        APP_VERSION: ${APP_VERSION:-compose}
+        GIT_COMMIT: ${GIT_COMMIT:-local}
+    image: recommender:compose
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    environment:
+      TRACK: stable
+      POD_NAME: recommender-compose
+      # Uncomment to try a bad build locally:
+      # FAULT_ERROR_RATE: "0.5"
+      # FAULT_EXTRA_LATENCY_MS: "200"
+    restart: unless-stopped
