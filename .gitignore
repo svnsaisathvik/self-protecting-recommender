@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Trained model artefacts (rebuilt inside the Docker image)
+app/artifacts/
+
+# Secrets: never commit these (they live in Vault)
+.env
+*.env
+secrets/
+*.token
+kubeconfig*
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
